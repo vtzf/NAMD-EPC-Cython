@@ -104,17 +104,17 @@ def run(nk):
                 gq = g_abs[iq-iq0]
                 for nmode in range(nmodes):
                     if omega_q[nq][nmode]>ph_cutoff:
-                        for jb in range(nbands):
-                            emkq = band[nkq][jb]
-                            boson = np.complex128(Bose_dis(omega_q[nq][nmode],T))
-                            fermion = np.complex128(Fermi_dis(emkq-Ef,T))
-                            for ib in range(bmin,bmax+1):
-                                enk = band[ik][ib]
-                                dt1 = enk-emkq+omega_q[nq][nmode]+ci*delta
+                        emkq = band[nkq]
+                        boson = np.complex128(Bose_dis(omega_q[nq][nmode],T))
+                        fermion = np.array([Fermi_dis(emkq[jb]-Ef,T) for jb in range(nbands)])
+                        for ib in range(bmin,bmax+1):
+                            enk = band[ik][ib]
+                            for jb in range(nbands):
+                                dt1 = enk-emkq[jb]+omega_q[nq][nmode]+ci*delta
                                 dt2 = dt1-2*omega_q[nq][nmode]
-                                g2 = gq[nmode,jb,ib]**2*weight
-                                sig_tmp = (boson+fermion)/dt1+(boson-fermion+1)/dt2
-                                sig_ef = (boson+fermion)/(dt1-enk+Ef)+(boson-fermion+1)/(dt2-enk+Ef)
+                                g2 = gq[nmode,ib,jb]**2*weight
+                                sig_tmp = (boson+fermion[jb])/dt1+(boson-fermion[jb]+1)/dt2
+                                sig_ef = (boson+fermion[jb])/(dt1-enk+Ef)+(boson-fermion[jb]+1)/(dt2-enk+Ef)
                                 ImSigma[int(ib-bmin)] += g2*sig_tmp
                                 ReSigma[int(ib-bmin)] += g2*(sig_tmp-sig_ef)
     return ReSigma,ImSigma

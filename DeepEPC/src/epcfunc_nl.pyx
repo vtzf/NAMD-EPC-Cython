@@ -166,6 +166,7 @@ cdef void epckqNL_L(
     cdef int i, j, k, l, xyz
     cdef double complex c0 = 0.0
     cdef double complex c1 = 1.0
+    cdef double complex vdhv
     cdef double complex* bandveckp_t
     cdef double complex* drvexpikR_t
     cdef double complex* vdrvexpikR_t
@@ -180,6 +181,13 @@ cdef void epckqNL_L(
                 nbands,nbands,norb_u_num[i],&c1,bandveckp_t,nbands,
                 drvexpikR_t,nbands,&c0,vdrvexpikR_t,nbands
             )
+    # transpose to (band_at_k,band_at_k+q) for Perturbo/NAMD-k
+    for l in range(nmodes):
+        for j in range(nbands):
+            for k in range(j+1,nbands):
+                vdhv = vdrvexpikR[l*nbands2+j*nbands+k]
+                vdrvexpikR[l*nbands2+j*nbands+k] = vdrvexpikR[l*nbands2+k*nbands+j]
+                vdrvexpikR[l*nbands2+k*nbands+j] = vdhv
     cblas_zgemm3m(
         CblasRowMajor,CblasTrans,CblasNoTrans,
         nm_num,nbands2,nmodes,&c1,phvecval,
@@ -430,9 +438,10 @@ cdef void epckqNL_R(
                 nbands,nbands,norb_u_num[i],&c1,bandveck_t,
                 nbands,drvexpikR_t,nbands,&c0,vdrv,nbands
             )
+            # write as (band_at_k,band_at_k+q) for Perturbo/NAMD-k
             for j in range(nbands):
                 for k in range(nbands):
-                    vdrvexpikR_t[k*nbands+j] = vdrv[j*nbands+k]
+                    vdrvexpikR_t[j*nbands+k] = vdrv[j*nbands+k]
     cblas_zgemm3m(
         CblasRowMajor,CblasTrans,CblasNoTrans,
         nm_num,nbands2,nmodes,&c1,phvecval,

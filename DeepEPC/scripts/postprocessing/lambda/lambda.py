@@ -98,7 +98,7 @@ def lambda_qblock(qrows):
                         for jb in range(nbands):
                             if abs(band[nkq][jb]-Ef)<fthick:
                                 delta_kq = guass(band[nkq][jb])
-                                lbda_qnu_tmp[j,nmode] += g_abs[j,nmode,jb,iband]**2*delta_k*delta_kq*weight/(Nef*omega_q[iq][nmode])
+                                lbda_qnu_tmp[j,nmode] += g_abs[j,nmode,iband,jb]**2*delta_k*delta_kq*weight/(Nef*omega_q[iq][nmode])
     return lbda_qnu_tmp
 
 lbda_qnu_local = np.zeros((nq_my,nmodes))

@@ -277,6 +277,7 @@ cdef void epckq_batch(
     cdef double complex c0 = 0.0
     cdef double complex c1 = 1.0
     cdef double complex phvv
+    cdef double complex vdhv
 
     for b in range(bsize):
         kpidx = kpidx_arr[b]
@@ -301,6 +302,12 @@ cdef void epckq_batch(
                 &bandveck[kpidx_arr[b],0,0],nbands,
                 &dhvexpikR[b*M],nbands,&c0,vdhvexpikR,nbands
             )
+            # transpose to (band_at_k,band_at_k+q) for Perturbo/NAMD-k
+            for j in range(nbands):
+                for k in range(j+1,nbands):
+                    vdhv = vdhvexpikR[j*nbands+k]
+                    vdhvexpikR[j*nbands+k] = vdhvexpikR[k*nbands+j]
+                    vdhvexpikR[k*nbands+j] = vdhv
             for j in range(nmodes):
                 phvv = phvecval[phidx_arr[b],i,j]
                 for k in range(nbands2):
