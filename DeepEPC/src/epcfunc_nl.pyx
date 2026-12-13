@@ -1657,9 +1657,282 @@ def MPIepcNL_R_q(
     mpi.MPI_Barrier(c_comm)
 
 
+from libc.errno cimport errno,EINTR,EIO
+from libc.string cimport strerror
+from libc.stdio cimport fprintf,stderr,stdout,fflush
+
+cdef extern from "sys/types.h":
+    ctypedef long off_t
+    ctypedef long ssize_t
+
+cdef extern from "fcntl.h":
+    int c_open "open"(const char* pathname,int flags,...)
+    int O_RDONLY
+    int O_WRONLY
+    int O_CREAT
+    int O_TRUNC
+
+cdef extern from "unistd.h":
+    ssize_t pwrite(int fd,const void* buf,size_t count,off_t offset)
+    ssize_t pread(int fd,void* buf,size_t count,off_t offset)
+    int fsync(int fd)
+    int close(int fd)
+    off_t lseek(int fd,off_t offset,int whence)
+    int ftruncate(int fd,off_t length)
+
+cdef void io_error(char* stage,int rank,long offset,int err):
+    fprintf(stderr,"rank=%d %s offset=%ld: %s\n",rank,stage,
+            offset,strerror(err))
+    fflush(stderr)
+
+cdef int pwrite_all(int fd,char* buf,long bytes,long offset):
+    cdef long done=0
+    cdef ssize_t n
+    while done<bytes:
+        n=pwrite(fd,buf+done,bytes-done,offset+done)
+        if n<0:
+            if errno==EINTR:
+                continue
+            return errno
+        if n==0:
+            return EIO
+        done+=n
+    return 0
+
+cdef int pread_all(int fd,char* buf,long bytes,long offset):
+    cdef long done=0
+    cdef ssize_t n
+    while done<bytes:
+        n=pread(fd,buf+done,bytes-done,offset+done)
+        if n<0:
+            if errno==EINTR:
+                continue
+            return errno
+        if n==0:
+            return EIO
+        done+=n
+    return 0
+
+cdef int write_region(int fd,int rank,char* buf,long offset,long bytes,
+                          long* written):
+    cdef long done=0,size
+    cdef int err=0
+    while done<bytes:
+        size=bytes-done
+        if size>64*1024*1024:
+            size=64*1024*1024
+        err=pwrite_all(fd,buf+done,size,offset+done)
+        if err!=0:
+            io_error("pwrite",rank,offset+done,err)
+            break
+        done+=size
+        written[0]+=size
+    return err
+
+cdef int read_region(int fd,int rank,char* buf,long offset,long bytes):
+    cdef long done=0,size
+    cdef int err=0
+    while done<bytes:
+        size=bytes-done
+        if size>64*1024*1024:
+            size=64*1024*1024
+        err=pread_all(fd,buf+done,size,offset+done)
+        if err!=0:
+            io_error("pread",rank,offset+done,err)
+            break
+        done+=size
+    return err
+
+cdef int close_region(int fd,int err):
+    if close(fd)<0 and err==0:
+        err=errno
+    return err
+
+@cython.boundscheck(False)
+@cython.wraparound(False)
+def MPIepc_write(
+    MPI.Comm comm, int nmnb2,
+    int[::1] kproc, int[::1] kproc_num,
+    double complex[:,::1] epc_t, char* filename
+):
+    # distributed contiguous writer with fixed rank offsets and 64 MiB chunks
+    cdef mpi.MPI_Comm c_comm=comm.ob_mpi
+    cdef int nprocs,myid,ierr,err=0,gerr=0,fd=-1
+    cdef long nmnb2l=nmnb2
+    cdef long offset,bytes,fsize
+    cdef long written=0,total=0
+    cdef double starttime=mpi.MPI_Wtime()
+    ierr=mpi.MPI_Comm_size(c_comm,&nprocs)
+    ierr=mpi.MPI_Comm_rank(c_comm,&myid)
+    fsize=nmnb2l*kproc[nprocs]*sizeof(double complex)
+    if myid==0:
+        fd=c_open(filename,O_CREAT|O_WRONLY|O_TRUNC,0644)
+        if fd<0:
+            err=errno
+            io_error("open",myid,0,err)
+        else:
+            if ftruncate(fd,<off_t>fsize)<0:
+                err=errno
+                io_error("ftruncate",myid,0,err)
+            err=close_region(fd,err)
+            fd=-1
+    mpi.MPI_Allreduce(&err,&gerr,1,mpi.MPI_INT,mpi.MPI_MAX,c_comm)
+    if gerr!=0:
+        raise RuntimeError("POSIX create/truncate failed")
+    mpi.MPI_Barrier(c_comm)
+    if kproc_num[myid]>0:
+        err=0
+        offset=nmnb2l*kproc[myid]*sizeof(double complex)
+        bytes=nmnb2l*kproc_num[myid]*sizeof(double complex)
+        fd=c_open(filename,O_WRONLY)
+        if fd<0:
+            err=errno
+            io_error("open",myid,offset,err)
+        else:
+            err=write_region(fd,myid,<char*>&epc_t[0,0],offset,bytes,&written)
+            if err==0 and fsync(fd)<0:
+                err=errno
+                io_error("fsync",myid,offset,err)
+            err=close_region(fd,err)
+            fd=-1
+    mpi.MPI_Barrier(c_comm)
+    mpi.MPI_Allreduce(&written,&total,1,mpi.MPI_LONG,mpi.MPI_SUM,c_comm)
+    mpi.MPI_Allreduce(&err,&gerr,1,mpi.MPI_INT,mpi.MPI_MAX,c_comm)
+    if gerr==0 and total!=fsize:
+        gerr=EIO
+    if gerr!=0:
+        raise RuntimeError("POSIX write failed")
+    if myid==0:
+        printf("POSIX write %s in %.5fs (chunk=64MiB writers=%d).\n",filename,mpi.MPI_Wtime()-starttime,nprocs)
+        fflush(stdout)
+
+
 @cython.boundscheck(False)
 @cython.wraparound(False)
 def MPIepc_write_p(
+    MPI.Comm comm, int kfactor, int nmnb2,
+    int[::1] kproc, int[::1] kproc_num,
+    double complex[:,::1] epc_t, char* filename
+):
+    # sliced writer: each rank writes its local q block for every k slice
+    cdef mpi.MPI_Comm c_comm=comm.ob_mpi
+    cdef int nprocs,myid,ierr,err=0,gerr=0,fd=-1
+    cdef int j,knum_p,knum
+    cdef long nmnb2l=nmnb2
+    cdef long offset,bytes,fsize
+    cdef long written=0,total=0
+    cdef double starttime=mpi.MPI_Wtime()
+    ierr=mpi.MPI_Comm_size(c_comm,&nprocs)
+    ierr=mpi.MPI_Comm_rank(c_comm,&myid)
+    knum_p=kproc_num[myid]
+    knum=kproc[nprocs]
+    fsize=<long>kfactor*knum*nmnb2l*sizeof(double complex)
+    if myid==0:
+        fd=c_open(filename,O_CREAT|O_WRONLY|O_TRUNC,0644)
+        if fd<0:
+            err=errno
+            io_error("open",myid,0,err)
+        else:
+            if ftruncate(fd,<off_t>fsize)<0:
+                err=errno
+                io_error("ftruncate",myid,0,err)
+            err=close_region(fd,err)
+            fd=-1
+    mpi.MPI_Allreduce(&err,&gerr,1,mpi.MPI_INT,mpi.MPI_MAX,c_comm)
+    if gerr!=0:
+        raise RuntimeError("POSIX create/truncate failed")
+    mpi.MPI_Barrier(c_comm)
+    if knum_p>0:
+        err=0
+        fd=c_open(filename,O_WRONLY)
+        if fd<0:
+            err=errno
+            io_error("open",myid,0,err)
+        else:
+            for j in range(kfactor):
+                offset=<long>nmnb2l*(j*knum+kproc[myid])*sizeof(double complex)
+                bytes=<long>nmnb2l*knum_p*sizeof(double complex)
+                err=write_region(fd,myid,<char*>&epc_t[j*knum_p,0],offset,bytes,&written)
+                if err!=0:
+                    break
+            if err==0 and fsync(fd)<0:
+                err=errno
+                io_error("fsync",myid,0,err)
+            err=close_region(fd,err)
+            fd=-1
+    mpi.MPI_Barrier(c_comm)
+    mpi.MPI_Allreduce(&written,&total,1,mpi.MPI_LONG,mpi.MPI_SUM,c_comm)
+    mpi.MPI_Allreduce(&err,&gerr,1,mpi.MPI_INT,mpi.MPI_MAX,c_comm)
+    if gerr==0 and total!=fsize:
+        gerr=EIO
+    if gerr!=0:
+        raise RuntimeError("POSIX write failed")
+    if myid==0:
+        printf("POSIX write %s in %.5fs (chunk=64MiB writers=%d).\n",filename,mpi.MPI_Wtime()-starttime,nprocs)
+        fflush(stdout)
+
+
+@cython.boundscheck(False)
+@cython.wraparound(False)
+def FileRead(
+    char* filename, char* EpcType, MPI.Comm comm, int myid,
+    int nprocs, int ntime, int kfactor, int knum, int nmnb2,
+    int[::1] kproc, int[::1] kproc_num, double complex[:,::1] epc_p
+):
+    # matching reader: contiguous for Q; per-slice q blocks for A/K/selected basis
+    cdef mpi.MPI_Comm c_comm=comm.ob_mpi
+    cdef int err=0,gerr=0,fd=-1,i,knum_p
+    cdef long nmnb2l=nmnb2
+    cdef off_t fsize
+    cdef long offset,bytes,expected
+    cdef char* EPCTYPE="AKQ"
+    cdef double starttime=mpi.MPI_Wtime()
+    knum_p=kproc_num[myid]
+    expected=<long>kfactor*knum*nmnb2l*sizeof(double complex)
+    fd=c_open(filename,O_RDONLY)
+    if fd<0:
+        err=errno
+        io_error("open",myid,0,err)
+    else:
+        if myid==0:
+            fsize=lseek(fd,0,SEEK_END)
+            if fsize<0 or <long>fsize!=expected:
+                err=EIO
+                io_error("file size",myid,0,err)
+        if lseek(fd,0,SEEK_SET)<0:
+            err=errno
+            io_error("lseek",myid,0,err)
+    mpi.MPI_Allreduce(&err,&gerr,1,mpi.MPI_INT,mpi.MPI_MAX,c_comm)
+    if gerr!=0:
+        if fd>=0:
+            close(fd)
+        raise RuntimeError("POSIX read open/size check failed")
+    if EpcType[0]==EPCTYPE[2]:
+        if knum_p>0:
+            offset=<long>kproc[myid]*kfactor*nmnb2l*sizeof(double complex)
+            bytes=<long>knum_p*kfactor*nmnb2l*sizeof(double complex)
+            err=read_region(fd,myid,<char*>&epc_p[0,0],offset,bytes)
+    else:
+        for i in range(kfactor):
+            if knum_p==0:
+                break
+            offset=<long>nmnb2l*(i*knum+kproc[myid])*sizeof(double complex)
+            bytes=<long>nmnb2l*knum_p*sizeof(double complex)
+            err=read_region(fd,myid,<char*>&epc_p[i*knum_p,0],offset,bytes)
+            if err!=0:
+                break
+    err=close_region(fd,err)
+    mpi.MPI_Allreduce(&err,&gerr,1,mpi.MPI_INT,mpi.MPI_MAX,c_comm)
+    if gerr!=0:
+        raise RuntimeError("POSIX read failed")
+    if myid==0:
+        printf("Read %s with POSIX in %.5fs.\n",filename,mpi.MPI_Wtime()-starttime)
+        fflush(stdout)
+
+
+@cython.boundscheck(False)
+@cython.wraparound(False)
+def MPIepc_write_p_old(
     MPI.Comm comm, int kfactor, int nmnb2,
     int[::1] kproc, int[::1] kproc_num,
     double complex[:,::1] epc_t, char* filename
@@ -1701,7 +1974,7 @@ def MPIepc_write_p(
 
 @cython.boundscheck(False)
 @cython.wraparound(False)
-def MPIepc_write_p_MPI(
+def MPIepc_write_p_MPI_old(
     MPI.Comm comm, int kfactor, int nmnb2,
     int[::1] kproc, int[::1] kproc_num,
     double complex[:,::1] epc_t, char* filename
@@ -1741,7 +2014,7 @@ def MPIepc_write_p_MPI(
 
 @cython.boundscheck(False)
 @cython.wraparound(False)
-def MPIepc_write(
+def MPIepc_write_old(
     MPI.Comm comm, int nmnb2,
     int[::1] kproc, int[::1] kproc_num,
     double complex[:,::1] epc_t, char* filename
@@ -1777,7 +2050,7 @@ def MPIepc_write(
 
 @cython.boundscheck(False)
 @cython.wraparound(False)
-def FileRead(
+def FileRead_old(
     char* filename, char* EpcType, MPI.Comm comm, int myid, 
     int nprocs, int ntime, int kfactor, int knum, int nmnb2, 
     int[::1] kproc, int[::1] kproc_num, double complex[:,::1] epc_p
