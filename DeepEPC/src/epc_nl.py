@@ -2,6 +2,7 @@ import readdrSH
 import readdrSH_nc
 import epcfunc_nl
 import epcfunc_nl_nc
+import epcfuncsparse
 import numpy as np
 import json
 import os, sys
@@ -601,7 +602,7 @@ if IsAllKlist:
                     drSH[i],bandveck[i],phvecval_p,kproc,kproc_num,
                     Npproc,Npproc_num,atom_idx_sum_u,atom_idx_u,epc_t,NB_k
                 )
-                epcfunc_nl.MPIepc_write(
+                epcfuncsparse.MPIepc_write(
                     comm,nkpath*nmnb2,kproc,kproc_num,
                     epc_t,filename[i].encode('utf-8')
                 )
@@ -648,7 +649,7 @@ if IsAllKlist:
                 drSH,bandveck,phvecval_p,kproc,kproc_num,
                 Npproc,Npproc_num,atom_idx_sum_u,atom_idx_u,epc_t,NB_k
             )
-            epcfunc_nl.MPIepc_write(
+            epcfuncsparse.MPIepc_write(
                 comm,nkpath*nmnb2,kproc,kproc_num,
                 epc_t,filename[0].encode('utf-8')
             )

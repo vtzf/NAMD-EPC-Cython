@@ -1750,65 +1750,6 @@ cdef int close_region(int fd,int err):
 
 @cython.boundscheck(False)
 @cython.wraparound(False)
-def MPIepc_write(
-    MPI.Comm comm, int nmnb2,
-    int[::1] kproc, int[::1] kproc_num,
-    double complex[:,::1] epc_t, char* filename
-):
-    # distributed contiguous writer with fixed rank offsets and 64 MiB chunks
-    cdef mpi.MPI_Comm c_comm=comm.ob_mpi
-    cdef int nprocs,myid,ierr,err=0,gerr=0,fd=-1
-    cdef long nmnb2l=nmnb2
-    cdef long offset,bytes,fsize
-    cdef long written=0,total=0
-    cdef double starttime=mpi.MPI_Wtime()
-    ierr=mpi.MPI_Comm_size(c_comm,&nprocs)
-    ierr=mpi.MPI_Comm_rank(c_comm,&myid)
-    fsize=nmnb2l*kproc[nprocs]*sizeof(double complex)
-    if myid==0:
-        fd=c_open(filename,O_CREAT|O_WRONLY|O_TRUNC,0644)
-        if fd<0:
-            err=errno
-            io_error("open",myid,0,err)
-        else:
-            if ftruncate(fd,<off_t>fsize)<0:
-                err=errno
-                io_error("ftruncate",myid,0,err)
-            err=close_region(fd,err)
-            fd=-1
-    mpi.MPI_Allreduce(&err,&gerr,1,mpi.MPI_INT,mpi.MPI_MAX,c_comm)
-    if gerr!=0:
-        raise RuntimeError("POSIX create/truncate failed")
-    mpi.MPI_Barrier(c_comm)
-    if kproc_num[myid]>0:
-        err=0
-        offset=nmnb2l*kproc[myid]*sizeof(double complex)
-        bytes=nmnb2l*kproc_num[myid]*sizeof(double complex)
-        fd=c_open(filename,O_WRONLY)
-        if fd<0:
-            err=errno
-            io_error("open",myid,offset,err)
-        else:
-            err=write_region(fd,myid,<char*>&epc_t[0,0],offset,bytes,&written)
-            if err==0 and fsync(fd)<0:
-                err=errno
-                io_error("fsync",myid,offset,err)
-            err=close_region(fd,err)
-            fd=-1
-    mpi.MPI_Barrier(c_comm)
-    mpi.MPI_Allreduce(&written,&total,1,mpi.MPI_LONG,mpi.MPI_SUM,c_comm)
-    mpi.MPI_Allreduce(&err,&gerr,1,mpi.MPI_INT,mpi.MPI_MAX,c_comm)
-    if gerr==0 and total!=fsize:
-        gerr=EIO
-    if gerr!=0:
-        raise RuntimeError("POSIX write failed")
-    if myid==0:
-        printf("POSIX write %s in %.5fs (chunk=64MiB writers=%d).\n",filename,mpi.MPI_Wtime()-starttime,nprocs)
-        fflush(stdout)
-
-
-@cython.boundscheck(False)
-@cython.wraparound(False)
 def MPIepc_write_p(
     MPI.Comm comm, int kfactor, int nmnb2,
     int[::1] kproc, int[::1] kproc_num,
